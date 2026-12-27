@@ -1,1 +1,287 @@
-index.html
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestão da Loja</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  body{font-family:Arial,sans-serif;background:#f3f4f6;margin:0;padding:12px;color:#111}
+  h1{font-size:22px;margin:4px 0 12px}
+  h3{margin:0 0 10px}
+  .box{background:#fff;padding:14px;border-radius:12px;box-shadow:0 1px 3px #0002;margin-bottom:14px}
+  .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:14px}
+  .card{background:#fff;padding:14px;border-radius:12px;box-shadow:0 1px 3px #0002}
+  .card small{color:#666}
+  .card strong{display:block;font-size:20px;margin-top:4px}
+  .verde{color:#15803d}.vermelho{color:#b91c1c}
+  input,select{padding:10px;font-size:16px;border-radius:8px;border:1px solid #ccc;margin:4px 0;width:100%;box-sizing:border-box}
+  button{padding:10px 14px;font-size:16px;border-radius:8px;border:none;background:#1d4ed8;color:#fff;margin:4px 4px 4px 0}
+  .del{background:#b91c1c;padding:4px 8px;font-size:13px}
+  .voz{background:#15803d}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td,th{padding:6px;border-bottom:1px solid #eee;text-align:left}
+  .dica{padding:8px 0;border-bottom:1px solid #eee}
+  .topo{display:flex;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+
+<div id="login" class="box" style="display:none">
+  <h3>Entrar</h3>
+  <input id="email" type="email" placeholder="E-mail">
+  <input id="senha" type="password" placeholder="Senha">
+  <button onclick="entrar()">Entrar</button>
+</div>
+
+<div id="app" style="display:none">
+  <div class="topo">
+    <h1>📊 Gestão da Loja</h1>
+    <button class="del" onclick="sair()">Sair</button>
+  </div>
+
+  <div class="box"><input type="month" id="mes" onchange="render()"></div>
+
+  <div class="cards">
+    <div class="card"><small>Vendas do mês</small><strong id="vendas" class="verde"></strong></div>
+    <div class="card"><small>Gastos fixos</small><strong id="fixos" class="vermelho"></strong></div>
+    <div class="card"><small>Garantias</small><strong id="garantias" class="vermelho"></strong></div>
+    <div class="card"><small>Lucro do mês</small><strong id="lucro"></strong></div>
+  </div>
+
+  <div class="box"><h3>Dicas</h3><div id="dicas"></div></div>
+
+  <div class="box">
+    <h3>Cadastrar carro</h3>
+    <input id="novoNome" placeholder="Ex: Gol 2018">
+    <select id="novoTipo" onchange="document.getElementById('novoDono').style.display=this.value==='consignado'?'block':'none'">
+      <option value="proprio">Carro próprio</option>
+      <option value="consignado">Consignado</option>
+    </select>
+    <input id="novoDono" type="number" placeholder="Valor combinado com o dono" style="display:none">
+    <button onclick="cadastrarCarro()">Salvar carro</button>
+  </div>
+
+  <div class="box">
+    <h3>Novo lançamento</h3>
+    <input id="texto" placeholder="Ex: gastei 480 de pneu no Corolla">
+    <button onclick="registrar()">Registrar</button>
+    <button class="voz" onclick="ouvir()">🎤 Falar</button>
+    <div id="confirma" style="font-size:14px;color:#555;margin-top:6px"></div>
+  </div>
+
+  <div class="box"><h3>Situação de cada carro</h3><div style="overflow-x:auto"><table id="tabCarros"></table></div></div>
+  <div class="box"><h3>Lançamentos do mês</h3><div style="overflow-x:auto"><table id="tabLanc"></table></div></div>
+</div>
+
+<script>
+const SUPA_URL = 'https://jkeydhiiltqofpxvxphs.supabase.co';
+const SUPA_KEY = 'sb_publishable_SizL6dXeHtocTVkSanFcYA_BUJW3buu';
+const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+
+let carros = [], lancs = [], usuario = '';
+const fmt = v => (v || 0).toLocaleString('pt-BR', {style:'currency', currency:'BRL'});
+const soma = (arr, f) => arr.filter(f).reduce((s, l) => s + l.valor, 0);
+
+async function iniciar() {
+  const {data} = await sb.auth.getSession();
+  if (!data.session) {
+    document.getElementById('login').style.display = 'block';
+    return;
+  }
+  usuario = data.session.user.email;
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('mes').value = new Date().toISOString().slice(0,7);
+  await carregar();
+}
+
+async function entrar() {
+  const {error} = await sb.auth.signInWithPassword({
+    email: document.getElementById('email').value,
+    password: document.getElementById('senha').value
+  });
+  if (error) return alert('E-mail ou senha incorretos.');
+  location.reload();
+}
+
+async function sair() {
+  await sb.auth.signOut();
+  location.reload();
+}
+
+async function carregar() {
+  const a = await sb.from('carros').select('*').order('id');
+  const b = await sb.from('lancamentos').select('*').order('id');
+  carros = (a.data || []).map(c => ({...c, dono: Number(c.dono)}));
+  lancs = (b.data || []).map(l => ({...l, valor: Number(l.valor)}));
+  render();
+}
+
+async function cadastrarCarro() {
+  const nome = document.getElementById('novoNome').value.trim();
+  const tipo = document.getElementById('novoTipo').value;
+  const dono = parseFloat(document.getElementById('novoDono').value) || 0;
+  if (!nome) return alert('Digite o nome do carro.');
+  if (tipo === 'consignado' && !dono) return alert('Informe o valor combinado com o dono.');
+  const {error} = await sb.from('carros').insert({nome, tipo, dono: tipo === 'consignado' ? dono : 0});
+  if (error) return alert('Erro ao salvar: ' + error.message);
+  document.getElementById('novoNome').value = '';
+  document.getElementById('novoDono').value = '';
+  carregar();
+}
+
+async function removerCarro(id) {
+  if (!confirm('Remover este carro?')) return;
+  await sb.from('carros').delete().eq('id', id);
+  carregar();
+}
+
+function interpretar(texto) {
+  const t = texto.toLowerCase();
+  const m = t.match(/(\d+(?:[.,]\d+)?)\s*(mil)?/);
+  if (!m) return {erro: 'Não encontrei o valor. Ex: "gastei 100 de gasolina".'};
+  let valor = parseFloat(m[1].replace(',', '.'));
+  if (m[2]) valor *= 1000;
+
+  const carro = carros.find(c => t.includes(c.nome.toLowerCase().split(' ')[0]));
+  const venda = /vendi|vend|recebi|entrou/.test(t);
+
+  let categoria;
+  if (venda) categoria = 'Venda';
+  else if (/garantia/.test(t)) categoria = 'Garantia';
+  else if (/aluguel|luz|internet|agua|água|salario|salário|fixo|contador|telefone|imposto/.test(t)) categoria = 'Gasto fixo';
+  else if (carro) categoria = 'Custo do carro';
+  else categoria = 'Gasto fixo';
+
+  if ((categoria = 'Venda' || categoria = 'Custo do carro') && !carro)
+    return {erro: 'Não reconheci o carro. Cadastre o carro ou diga o nome dele.'};
+
+  return {
+    data: new Date().toISOString().slice(0,10),
+    tipo: venda ? 'Entrada' : 'Saída',
+    categoria, valor,
+    carro: carro ? carro.nome : null,
+    descricao: texto
+  };
+}
+
+async function registrar() {
+  const campo = document.getElementById('texto');
+  const l = interpretar(campo.value);
+  if (l.erro) return alert(l.erro);
+  const {error} = await sb.from('lancamentos').insert({...l, criado_por: usuario});
+  if (error) return alert('Erro ao salvar: ' + error.message);
+  document.getElementById('confirma').textContent =
+    Registrado por 「{usuario}: 」{l.tipo} de 「{fmt(l.valor)} | 」{l.categoria}「{l.carro ? ' | ' + l.carro : ''} ;
+  campo.value = '';
+  carregar();
+}
+
+function ouvir() {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!R) return alert('Use o Chrome para falar.');
+  const r = new R();
+  r.lang = 'pt-BR';
+  r.onresult = e => {
+    document.getElementById('texto').value = e.results[0][0].transcript;
+    registrar();
+  };
+  r.start();
+}
+
+async function apagar(id) {
+  if (!confirm('Apagar este lançamento?')) return;
+  await sb.from('lancamentos').delete().eq('id', id);
+  carregar();
+}
+
+function render() {
+  const mes = document.getElementById('mes').value;
+  const doMes = lancs.filter(l => l.data.slice(0,7) === mes);
+  const fixos = soma(doMes, l => l.categoria === 'Gasto fixo');
+  const garantias = soma(doMes, l => l.categoria === 'Garantia');
+
+  let lucroCarros = 0, vendasMes = 0;
+  let tc = '<tr><th>Carro</th><th>Tipo</th><th>Venda</th><th>Custos</th><th>Repasse dono</th><th>Lucro</th><th></th></tr>';
+
+  carros.forEach(c => {
+    const vendas = lancs.filter(l => l.carro = c.nome && l.categoria = 'Venda');
+    const custos = soma(lancs, l => l.carro = c.nome && l.categoria = 'Custo do carro');
+    const gar = soma(lancs, l => l.carro = c.nome && l.categoria = 'Garantia');
+    const vendido = vendas.length > 0;
+    const valorVenda = vendas.reduce((s, l) => s + l.valor, 0);
+
+    let lucro = 0, repasse = '-';
+    if (c.tipo === 'consignado') {
+      repasse = vendido ? fmt(c.dono - custos) : '-';
+      lucro = vendido ? valorVenda - c.dono : 0;
+    } else {
+      lucro = vendido ? valorVenda - custos - gar : 0;
+    }
+
+    if (vendas.some(l => l.data.slice(0,7) === mes)) {
+      vendasMes += valorVenda;
+      lucroCarros += lucro;
+    }
+
+    tc += <tr>
+      <td>」{c.nome}</td>
+      <td>「{c.tipo === 'consignado' ? 'Consignado' : 'Próprio'}</td>
+      <td>」{vendido ? fmt(valorVenda) : '-'}</td>
+      <td>「{fmt(custos + gar)}</td>
+      <td>」{repasse}</td>
+      <td class="「{lucro >= 0 ? 'verde' : 'vermelho'}">」{vendido ? fmt(lucro) : '-'}</td>
+      <td>「{vendido ? 'Vendido' : 'Em estoque'}<br><button class="del" onclick="removerCarro(」{c.id})">x</button></td>
+    </tr>;
+  });
+  document.getElementById('tabCarros').innerHTML = tc;
+
+  const lucroMes = lucroCarros - fixos - garantias;
+  document.getElementById('vendas').textContent = fmt(vendasMes);
+  document.getElementById('fixos').textContent = fmt(fixos);
+  document.getElementById('garantias').textContent = fmt(garantias);
+  const lm = document.getElementById('lucro');
+  lm.textContent = fmt(lucroMes);
+  lm.className = lucroMes >= 0 ? 'verde' : 'vermelho';
+
+  let tl = '<tr><th>Data</th><th>Tipo</th><th>Categoria</th><th>Carro</th><th>Valor</th><th>Quem</th><th></th></tr>';
+  [...doMes].reverse().forEach(l => {
+    tl += <tr>
+      <td>「{l.data.split('-').reverse().join('/')}</td>
+      <td class="」{l.tipo === 'Entrada' ? 'verde' : 'vermelho'}">「{l.tipo}</td>
+      <td>」{l.categoria}</td>
+      <td>「{l.carro || '-'}</td>
+      <td>」{fmt(l.valor)}</td>
+      <td>「{(l.criado_por || '').split('@')[0]}</td>
+      <td><button class="del" onclick="apagar(」{l.id})">x</button></td>
+    </tr>;
+  });
+  document.getElementById('tabLanc').innerHTML = tl;
+
+  let dicas = [];
+  if (garantias > 0 && vendasMes > 0 && garantias / vendasMes > 0.1)
+    dicas.push('⚠️ As garantias passaram de 10% das vendas deste mês.');
+  if (fixos > lucroCarros && lucroCarros > 0)
+    dicas.push('⚠️ Os gastos fixos estão maiores que o lucro dos carros vendidos neste mês.');
+  carros.forEach(c => {
+    const vendido = lancs.some(l => l.carro = c.nome && l.categoria = 'Venda');
+    const dias = (new Date() - new Date(c.criado_em)) / 86400000;
+    if (!vendido && dias > 60)
+      dicas.push(🚗 「{c.nome} está em estoque há 」{Math.floor(dias)} dias. Considere revisar o preço.);
+    if (c.tipo === 'consignado' && c.dono) {
+      const rep = soma(lancs, l => l.carro = c.nome && l.categoria = 'Custo do carro');
+      if (rep / c.dono > 0.1)
+        dicas.push();
+    }
+  });
+  document.getElementById('dicas').innerHTML = dicas.length
+    ? dicas.map(d => <div class="dica">${d}</div>).join('')
+    : '<div class="dica">Nenhum alerta por enquanto.</div>';
+}
+
+iniciar();
+</script>
+</body>
+</html>
+ 
